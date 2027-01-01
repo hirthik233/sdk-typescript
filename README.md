@@ -242,6 +242,38 @@ for await (const page of client.iterExportPages({
 
 Set `query.cursor` to resume an export. Iteration stops only when a page has no next cursor, including after a page with no rows. If the server returns an empty or repeated cursor, the iterator throws `ProoflineError` with type `urn:proofline:sdk:invalid-pagination`, and the page that carries it is not yielded. The default bound is 100 pages; pass `{ maxPages }` with an integer from 1 to 1000. Running out of pages while a cursor remains throws `urn:proofline:sdk:pagination-limit`, so a partial export never looks complete.
 
+### Process an export in batches
+
+Use `iterExportBatches` when a destination limits the number of rows per
+write. It splits each decoded page independently and waits for the consumer
+before requesting another page. This bounds the size of each write, not
+the memory required to decode a page.
+
+```typescript
+for await (const batch of client.iterExportBatches(
+  {
+    path: { org_id: process.env.PROOFLINE_ORGANIZATION_ID!, dataset: "reviews" },
+    query: { from: "2026-10-01T00:00:00Z", to: "2026-10-25T00:00:00Z" },
+  },
+  { batchSize: 250, maxPages: 100 },
+)) {
+  for (const row of batch.rows) console.log(row);
+  if (batch.nextCursor !== undefined) {
+    // Save this checkpoint only after all writes for the page succeed.
+    console.error(batch.nextCursor === null ? "Done" : "Page complete");
+  }
+}
+```
+
+`batchSize` must be a positive safe integer. Each batch includes the page's
+`format`, `version` and `settledUntil`. Intermediate batches omit
+`nextCursor`. A string on the last batch points to the next page; `null`
+marks completion. Even an empty page yields one empty batch with a checkpoint.
+To resume, pass the saved string as `query.cursor` with the same export
+parameters. A failure partway through a page can replay earlier writes on
+that page, so use idempotent writes. The same access requirements, page
+limits and cursor checks as `iterExportPages` apply.
+
 ## Wait for a finding or fix re-check
 
 `requestRecheck` asks Proofline to check a finding or fix pull request at a pushed commit. A `pending` response means the engine has not answered yet. Pass that receipt to `waitForRecheck` to wait for that exact attempt:

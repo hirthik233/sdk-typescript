@@ -136,6 +136,11 @@ export interface ReviewOutcome {
   reason: string | null;
 }
 
+/** Only the last batch of a page includes nextCursor (null at EOF). */
+export type ExportBatch = Omit<ExportPage, "text" | "nextCursor"> & {
+  nextCursor?: string | null;
+};
+
 export interface WaitOptions {
   timeoutMs?: number;
   /** Require the review to name this full 40- or 64-character commit SHA. */
@@ -253,6 +258,32 @@ export class ProoflineClient extends Operations {
     throw paginationLimit(
       `Export pagination stopped at maxPages=${maxPages}. To resume, pass the last page's nextCursor as query.cursor.`,
     );
+  }
+
+  /**
+   * Split decoded CSV or NDJSON pages into batches without reading ahead.
+   * Only a page's last batch carries a cursor. Persist it after committing
+   * that batch. A null cursor marks completion, including an empty last page.
+   */
+  async *iterExportBatches(
+    parameters: ExportParameters,
+    options: { batchSize: number; maxPages?: number },
+  ): AsyncGenerator<ExportBatch> {
+    const size = options.batchSize;
+    if (!Number.isSafeInteger(size) || size < 1)
+      throw new TypeError("batchSize must be a positive safe integer");
+
+    for await (const page of this.iterExportPages(parameters, options)) {
+      const { rows, version, settledUntil, format, nextCursor } = page;
+      const metadata = { version, settledUntil, format };
+      let offset = 0;
+      while (offset + size < rows.length) {
+        yield { ...metadata, rows: rows.slice(offset, offset + size) };
+        offset += size;
+      }
+      // Even an empty page needs a checkpoint for consumers resuming later.
+      yield { ...metadata, rows: rows.slice(offset), nextCursor };
+    }
   }
 
   /**
